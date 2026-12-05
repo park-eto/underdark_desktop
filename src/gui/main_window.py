@@ -268,19 +268,9 @@ class MainWindow(QMainWindow):
         self.pin_bypass_chk.toggled.connect(self.confirm_chk.setEnabled)
 
         self.app_restart_chk = QCheckBox("🔄 앱 튕김 시 자동 재시작")
-        self.app_restart_chk.setToolTip("게임 중 비정상 종료(튕김)로 홈 화면으로 나갔을 때\n바탕화면의 UnderDark 아이콘을 찾아 클릭하여 재시작하고 로딩을 기다립니다.")
+        self.app_restart_chk.setToolTip("게임 중 비정상 종료(튕김)로 홈 화면으로 나갔을 때\nADB 또는 아이콘을 통해 UnderDark를 자동으로 재시작하고 로딩을 기다립니다.")
         self.app_restart_chk.setChecked(True)
         chk_layout.addWidget(self.app_restart_chk)
-
-        self.auto_tower_chk = QCheckBox("🏰 심연 자동 타워 설치")
-        self.auto_tower_chk.setToolTip(
-            "심연의 모래 구멍 전투 중 하단 타워 목록 앞쪽부터 5종 타워(로켓 3x3, 까마귀 3x3, 저격수 3x2, 햄스터 2x2, 펭귄 2x2)를 인식하여\n"
-            "2x2 돌덩이 장애물과 UI를 피해 맵의 가장자리(외곽) 맨땅부터 자동으로 드래그 앤 드롭 설치합니다.\n"
-            "(설치할 타워나 빈 공간이 모두 소진되면 해당 판에서는 자동으로 탐지를 중지하여 메모리/CPU를 절약합니다.)"
-        )
-        self.auto_tower_chk.setChecked(True)
-        self.auto_tower_chk.toggled.connect(self._on_auto_tower_toggled)
-        chk_layout.addWidget(self.auto_tower_chk)
 
         chk_layout.addStretch()
         config_vbox.addLayout(chk_layout)
@@ -516,13 +506,6 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "알림", "매크로가 실행 중일 때만 동작합니다.\n매크로 시작 후 버튼을 누르시면 다음 캠프 진입 시 즉시 실행됩니다.")
 
-    def _on_auto_tower_toggled(self, checked: bool):
-        """심연 자동 타워 설치 체크박스 토글 시 실행 중인 워커에 즉시 반영"""
-        if self.worker:
-            self.worker.auto_place_tower = checked
-            if checked:
-                self.worker._reset_tower_state()
-
     def _on_mode_changed(self):
         """선택된 모드에 따라 전용 설정 위젯 활성화/비활성화"""
         is_stage = (self.mode_combo.currentData() == MacroWorker.MODE_STAGE_FARMING)
@@ -547,7 +530,6 @@ class MainWindow(QMainWindow):
         self.worker.auto_solve_pin = self.pin_bypass_chk.isChecked()
         self.worker.auto_click_confirm = self.confirm_chk.isChecked()
         self.worker.auto_restart_app = self.app_restart_chk.isChecked()
-        self.worker.auto_place_tower = self.auto_tower_chk.isChecked()
 
         # 🐾 펫 자동 일괄 합성 옵션 주입
         self.worker.pet_synth_enabled = self.pet_synth_chk.isChecked()
@@ -777,28 +759,6 @@ class MainWindow(QMainWindow):
             self._log(f"[샘플 진단: {filename}] 판별 상태: [{st_kr}] (신뢰도: {score*100:.1f}%, 클릭 좌표: {target_coords})")
             overlay = self.detector.draw_debug_overlay(frame, False, score, code, state=state, target_coords=target_coords)
 
-            # 인게임 전투 화면인 경우 타워 슬롯 인식 및 외곽 자동 배치 시뮬레이션 표시
-            if state == "IN_GAME" and self.auto_tower_chk.isChecked():
-                plan = self.detector.plan_next_tower_placement(frame)
-                if plan is not None:
-                    tw = plan["tower"]
-                    sx, sy = plan["start_coords"]
-                    dx, dy = plan["drop_coords"]
-                    rx1, ry1, rx2, ry2 = plan["drop_rect"]
-                    avail_names = ", ".join(f"{t['name']}({t['grid_w']}*{t['grid_h']})" for t in plan["all_available"])
-                    self._log(
-                        f"[타워 진단: {filename}] 🏰 감지된 타워 목록(앞쪽 순): [{avail_names}] "
-                        f"| 1순위 배치: [{tw['name']}] ({sx}, {sy}) -> 외곽 목표 ({dx}, {dy}) [장애물 {len(plan['obstacles'])}개 회피]"
-                    )
-                    for ox1, oy1, ox2, oy2 in plan["obstacles"]:
-                        cv2.rectangle(overlay, (ox1, oy1), (ox2, oy2), (0, 0, 220), 1)
-                    for t_info in plan["all_available"]:
-                        tx, ty = t_info["slot_coords"]
-                        cv2.circle(overlay, (tx, ty), 14, (255, 200, 0), 2)
-                    cv2.rectangle(overlay, (rx1, ry1), (rx2, ry2), (0, 255, 120), 2)
-                    cv2.circle(overlay, (sx, sy), 18, (0, 255, 255), 2)
-                    cv2.arrowedLine(overlay, (sx, sy), (dx, dy), (0, 255, 120), 3, tipLength=0.05)
-
         self._update_preview(overlay)
 
     def _load_settings(self):
@@ -825,7 +785,6 @@ class MainWindow(QMainWindow):
         self.pin_bypass_chk.setChecked(settings.value("pin_bypass", True, type=bool))
         self.confirm_chk.setChecked(settings.value("auto_confirm", True, type=bool))
         self.app_restart_chk.setChecked(settings.value("app_restart", True, type=bool))
-        self.auto_tower_chk.setChecked(settings.value("auto_place_tower", True, type=bool))
 
         # 5. 초기 조작 옵션
         self.init_cmd_chk.setChecked(settings.value("init_cmd_enabled", False, type=bool))
@@ -852,7 +811,6 @@ class MainWindow(QMainWindow):
         self.pin_bypass_chk.toggled.connect(self._save_settings)
         self.confirm_chk.toggled.connect(self._save_settings)
         self.app_restart_chk.toggled.connect(self._save_settings)
-        self.auto_tower_chk.toggled.connect(self._save_settings)
         self.init_cmd_chk.toggled.connect(self._save_settings)
         self.cmd_type_combo.currentIndexChanged.connect(self._save_settings)
         self.cmd_dur_spin.valueChanged.connect(self._save_settings)
@@ -872,7 +830,6 @@ class MainWindow(QMainWindow):
         settings.setValue("pin_bypass", self.pin_bypass_chk.isChecked())
         settings.setValue("auto_confirm", self.confirm_chk.isChecked())
         settings.setValue("app_restart", self.app_restart_chk.isChecked())
-        settings.setValue("auto_place_tower", self.auto_tower_chk.isChecked())
         settings.setValue("init_cmd_enabled", self.init_cmd_chk.isChecked())
         settings.setValue("init_cmd_type", self.cmd_type_combo.currentData())
         settings.setValue("init_cmd_duration", self.cmd_dur_spin.value())

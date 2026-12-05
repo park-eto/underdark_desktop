@@ -47,13 +47,6 @@ class MacroWorker(QThread):
         self.last_pet_synth_round: int = -1
         self.force_pet_synth: bool = False
 
-        # 🏰 심연 던전 자동 타워 설치 설정 (체크박스 On/Off 연동)
-        self.auto_place_tower: bool = True
-        self.max_tower_placements: int = 15
-        self.placed_tower_spots: list = []
-        self.tower_placement_done: bool = False
-        self.tower_no_plan_streak: int = 0
-
         # 전투 시작 시 1회 초기 커맨드 실행 설정
         self.initial_cmd_enabled: bool = False
         self.initial_cmd_type: str = "drag_right"  # drag_right, drag_left, drag_up, drag_down, drag_up_right, drag_down_right, drag_up_left, drag_down_left
@@ -83,12 +76,6 @@ class MacroWorker(QThread):
     def stop(self):
         self.running = False
         self.wait(2000)
-
-    def _reset_tower_state(self):
-        """새 라운드 시작 또는 종료 시 타워 설치 상태 및 탐지 중단 플래그 초기화"""
-        self.placed_tower_spots.clear()
-        self.tower_placement_done = False
-        self.tower_no_plan_streak = 0
 
     def _execute_initial_command(self, fw: int, fh: int):
         """전투 시작 직후 사용자가 지정한 초기 커맨드를 1회 실행 (8방향 드래그)"""
@@ -769,7 +756,6 @@ class MacroWorker(QThread):
                     self.game_start_time = None
                     self.initial_cmd_executed = False
                     self.dungeon_scroll_count = 0
-                    self._reset_tower_state()
 
                     # 목표 횟수 달성 여부 체크
                     if self.max_runs > 0 and self.stats["dungeon_count"] >= self.max_runs:
@@ -791,7 +777,6 @@ class MacroWorker(QThread):
                     self.adb.tap(cx, cy)
                     self.initial_cmd_executed = False
                     self.dungeon_scroll_count = 0
-                    self._reset_tower_state()
 
                     # 패배 종료 시점 즉시 1회 완료 카운트 기록
                     self._record_dungeon_completion(mode_tag="심연")
@@ -824,7 +809,6 @@ class MacroWorker(QThread):
                         self.initial_cmd_executed = False
                         self.round_counted = False  # 신규 라운드 시작 -> 카운트 플래그 리셋
                         self.dungeon_scroll_count = 0
-                        self._reset_tower_state()
                         time.sleep(2.5)  # 로딩 진입 대기
                     else:
                         # 아직 심연의 모래 구멍이 보이지 않음 -> 랭킹 탭 확인 후 아래로 스크롤
@@ -856,7 +840,6 @@ class MacroWorker(QThread):
                     self.game_start_time = None
                     self.initial_cmd_executed = False
                     self.dungeon_scroll_count = 0
-                    self._reset_tower_state()
 
                     # 🐾 펫 자동 일괄 합성 주기 도달 또는 수동 요청 시 실행
                     should_synth = self.force_pet_synth or (
@@ -897,63 +880,6 @@ class MacroWorker(QThread):
                         self._execute_initial_command(fw, fh)
 
                     self.round_counted = False  # 전투 중 카운트 플래그 리셋
-
-                    # 🏰 심연 던전 자동 타워 설치 실행 (체크박스 활성화 및 이번 판 맵 만석 미도달 시)
-                    if self.auto_place_tower and not self.tower_placement_done:
-                        # 하단 타워 덱에 설치 대상 타워가 있을 때만 맵 빈 공간 탐색 수행
-                        available_towers = self.detector.detect_available_towers(frame)
-                        if available_towers:
-                            plan = self.detector.plan_next_tower_placement(
-                                frame, excluded_spots=self.placed_tower_spots
-                            )
-                            if plan is not None:
-                                self.tower_no_plan_streak = 0
-                                tw = plan["tower"]
-                                sx, sy = plan["start_coords"]
-                                dx, dy = plan["drop_coords"]
-                                fx, fy = plan.get("drag_end_coords", (dx, dy))
-                                rx1, ry1, rx2, ry2 = plan["drop_rect"]
-
-                                # 프리뷰 오버레이에 타워 드래그 경로 및 설치 예정 격자 표시
-                                vis = debug_frame.copy()
-                                for ox1, oy1, ox2, oy2 in plan["obstacles"]:
-                                    cv2.rectangle(vis, (ox1, oy1), (ox2, oy2), (0, 0, 200), 1)
-                                cv2.rectangle(vis, (rx1, ry1), (rx2, ry2), (0, 255, 120), 2)
-                                cv2.circle(vis, (sx, sy), 18, (0, 200, 255), 2)
-                                cv2.arrowedLine(vis, (sx, sy), (dx, dy), (0, 255, 120), 2, tipLength=0.06)
-                                self.frame_signal.emit(vis)
-                                del vis
-
-                                self.status_signal.emit(
-                                    f"타워 설치 ({len(self.placed_tower_spots)+1}/{self.max_tower_placements}): {tw['name']} -> ({dx}, {dy})"
-                                )
-                                self.log_signal.emit(
-                                    f"[타워설치] 🏰 ({len(self.placed_tower_spots)+1}/{self.max_tower_placements}) "
-                                    f"[{tw['name']} ({tw['grid_w']}*{tw['grid_h']})] 감지 "
-                                    f"-> 외곽 빈자리 ({dx}, {dy})로 고속 드래그 설치 (터치점: {fx}, {fy})"
-                                )
-                                self.adb.swipe(sx, sy, fx, fy, 350)
-                                # 한 번 시도한 위치(성공 또는 실패)는 이번 판이 끝날 때까지 영구 스킵하여 동일 위치 무한 재시도 방지
-                                self.placed_tower_spots.append((dx, dy))
-                                if len(self.placed_tower_spots) >= self.max_tower_placements:
-                                    self.tower_placement_done = True
-                                    self.log_signal.emit(
-                                        f"[타워설치] 🏰 이번 판 최대 타워 설치 개수({self.max_tower_placements}개)에 도달하여 타워 탐지 및 설치를 종료합니다. (다음 판 자동 재개)"
-                                    )
-                                time.sleep(0.35)
-                                continue
-                            else:
-                                # 하단 덱에 타워는 있는데 맵 전체에 빈 공간이 전혀 없는 상태가 3회 연속될 때 탐지 종료
-                                self.tower_no_plan_streak += 1
-                                if self.tower_no_plan_streak >= 3:
-                                    self.tower_placement_done = True
-                                    self.log_signal.emit(
-                                        "[타워설치] 🏰 맵에 더 이상 타워를 배치할 빈 공간이 없어 이번 판 타워 탐지를 종료합니다. (다음 판 자동 재개)"
-                                    )
-                        else:
-                            # 하단 덱이 비어 있는 경우(레벨업 보상 대기 중)에는 스트릭을 쌓지 않고 가볍게 패스
-                            self.tower_no_plan_streak = 0
-
                     self.status_signal.emit(f"전투 진행 중... ({self.stats['elapsed_battle']})")
                     time.sleep(1.2)
                     continue

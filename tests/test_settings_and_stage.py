@@ -196,5 +196,29 @@ class TestSettingsAndStage(unittest.TestCase):
         self.assertEqual(self.detector.nav_estimated_stage, 828)
         self.assertEqual(self.detector.nav_remaining_steps, 2)
 
+    def test_stage_detection_2400x2400_resolution(self):
+        """2400x2400 고해상도에서 3자리(828, 829, 830, 891) 스테이지 번호 인식 및 방향 판별 검증"""
+        import cv2
+        for fn, expected in [
+            ("stage_830_screen.png", 830),
+            ("stage_829_screen.png", 829),
+            ("stage_828_screen.png", 828),
+        ]:
+            if os.path.exists(fn):
+                img_960 = cv2.imread(fn)
+                img_2400 = cv2.resize(img_960, (2400, 2400), interpolation=cv2.INTER_CUBIC)
+                detected = self.detector.detect_current_stage(img_2400)
+                self.assertEqual(detected, expected, f"Failed 2400x2400 detection for {fn}")
+                self.detector.reset_stage_navigation()
+                st, _, _ = self.detector.analyze_screen_state(img_2400, mode="stage_farming", target_stage=expected)
+                self.assertEqual(st, "STAGE_TARGET_READY")
+
+        # 실제 2400x2400 캡처(스테이지 891) 검증
+        if os.path.exists("스테이지화면_2400_2400.png"):
+            img_891 = cv2.imdecode(np.fromfile("스테이지화면_2400_2400.png", dtype=np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(self.detector.detect_current_stage(img_891), 891)
+            img_891_pure = cv2.resize(img_891[35:, :img_891.shape[1]-38], (2400, 2400), interpolation=cv2.INTER_CUBIC)
+            self.assertEqual(self.detector.detect_current_stage(img_891_pure), 891)
+
 if __name__ == "__main__":
     unittest.main()

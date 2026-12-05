@@ -81,23 +81,6 @@ class PopupDetector:
         self.nav_outlier_stage: Optional[int] = None
         self.nav_status_msg: str = ""
 
-        # 🏰 심연 던전 자동 타워 설치용 5종 타워 및 장애물(돌덩이/나무상자) 템플릿 로드
-        self.template_tower_rocket = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_tower_rocket.png")))
-        self.template_tower_hamster = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_tower_hamster.png")))
-        self.template_tower_penguin = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_tower_penguin.png")))
-        self.template_tower_crow = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_tower_crow.png")))
-        self.template_tower_sniper = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_tower_sniper.png")))
-        self.template_obstacle_stone = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_obstacle_stone.png")))
-        self.template_obstacle_wood = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_obstacle_wood.png")))
-
-        self.tower_specs = [
-            {"key": "rocket", "name": "로켓타워", "grid_w": 3, "grid_h": 3, "template": self.template_tower_rocket},
-            {"key": "hamster", "name": "햄스터타워", "grid_w": 2, "grid_h": 2, "template": self.template_tower_hamster},
-            {"key": "penguin", "name": "펭귄타워", "grid_w": 2, "grid_h": 2, "template": self.template_tower_penguin},
-            {"key": "crow", "name": "까마귀타워", "grid_w": 3, "grid_h": 3, "template": self.template_tower_crow},
-            {"key": "sniper", "name": "저격수타워", "grid_w": 3, "grid_h": 2, "template": self.template_tower_sniper},
-        ]
-
         # 최근 감지된 팝업 타이틀 좌상단 좌표 (x, y) 및 감지 스케일 캐시
         self.last_popup_loc: Optional[Tuple[int, int]] = None
         self.last_popup_scale: float = 1.0
@@ -473,29 +456,30 @@ class PopupDetector:
                 self.nav_remaining_steps = self.nav_last_target - self.nav_estimated_stage
 
     def _match_single_stage_digit(self, crop: np.ndarray) -> Tuple[Optional[int], float]:
-        """단일 숫자 크롭 이미지를 상하좌우 ±1px 시프트 허용 방식으로 0~9 템플릿과 대조"""
+        """
+        단일 숫자 크롭 이미지를 표준 (16x22) 정규화 + ±2px 시프트 허용 방식으로 0~9 템플릿과 대조.
+        (960x960, 1380x1384, 2400x2400 등 모든 해상도에서 1px 양자화 오차 제거)
+        """
         ch, cw = crop.shape[:2]
         if ch <= 0 or cw <= 0:
             return None, -1.0
 
-        padded = cv2.copyMakeBorder(crop, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        aspect = cw / max(1, ch)
+        crop_norm = cv2.resize(crop, (16, 22), interpolation=cv2.INTER_LINEAR)
+        crop_pad = cv2.copyMakeBorder(crop_norm, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=0)
         best_d: Optional[int] = None
         best_score: float = -1.0
 
         for d, tpls in self.stage_digits.items():
             for tpl in tpls:
-                th_t, tw_t = tpl.shape[:2]
-                if th_t <= padded.shape[0] and tw_t <= padded.shape[1]:
-                    res = cv2.matchTemplate(padded, tpl, cv2.TM_CCOEFF_NORMED)
-                    s1 = float(res.max())
-                    if s1 > best_score:
-                        best_score = s1
-                        best_d = d
-                resized_tpl = cv2.resize(tpl, (cw, ch), interpolation=cv2.INTER_NEAREST)
-                res2 = cv2.matchTemplate(padded, resized_tpl, cv2.TM_CCOEFF_NORMED)
-                s2 = float(res2.max())
-                if s2 > best_score:
-                    best_score = s2
+                tpl_aspect = tpl.shape[1] / max(1, tpl.shape[0])
+                if abs(aspect - tpl_aspect) > 0.35:
+                    continue
+                t_norm = cv2.resize(tpl, (16, 22), interpolation=cv2.INTER_LINEAR)
+                res = cv2.matchTemplate(crop_pad, t_norm, cv2.TM_CCOEFF_NORMED)
+                s = float(res.max())
+                if s > best_score:
+                    best_score = s
                     best_d = d
 
         return best_d, best_score
@@ -530,7 +514,7 @@ class PopupDetector:
     def detect_current_stage(self, frame: np.ndarray, min_digits: int = 3) -> Optional[int]:
         """
         던전 선택 화면의 스테이지 알약 UI에서 현재 표시된 스테이지 숫자를 정밀 인식.
-        (다중 임계값 + 붙은 숫자 자동 분할 + ±1px 시프트 불변 매칭 + 부분 누락 방지 검증)
+        (2400x2400 등 고해상도 자동 정규화 + 공백 기준 '스테이지' 한글 분리 + 붙은 숫자 자동 분할 + 3~4자리 지원)
         """
         if frame is None or not self.stage_digits:
             return None
@@ -540,8 +524,18 @@ class PopupDetector:
         if pill.size == 0:
             return None
 
-        gray = cv2.cvtColor(pill, cv2.COLOR_BGR2GRAY)
-        pw = pill.shape[1]
+        # 2400x2400, 1440x1440, 1380x1384 등 고해상도에서는 960 기준 스케일로 축소 정규화하여
+        # 모든 해상도에서 동일한 글자 높이(10~13px)와 간격으로 안정 인식
+        if fh > 1050:
+            norm_scale = 960.0 / fh
+            nw = max(1, int(round(pill.shape[1] * norm_scale)))
+            nh = max(1, int(round(pill.shape[0] * norm_scale)))
+            pill_norm = cv2.resize(pill, (nw, nh), interpolation=cv2.INTER_AREA)
+        else:
+            pill_norm = pill
+
+        gray = cv2.cvtColor(pill_norm, cv2.COLOR_BGR2GRAY)
+        pw = pill_norm.shape[1]
 
         best_stage: Optional[int] = None
         best_avg_score: float = -1.0
@@ -550,15 +544,40 @@ class PopupDetector:
             _, th = cv2.threshold(gray, thresh_val, 255, cv2.THRESH_BINARY)
             contours, _ = cv2.findContours(th, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-            raw_boxes = [
+            cands = [
                 cv2.boundingRect(c) for c in contours
                 if 8 <= cv2.boundingRect(c)[3] <= 16
-                and 3 <= cv2.boundingRect(c)[2] <= 36
-                and int(pw * 0.50) <= cv2.boundingRect(c)[0] <= int(pw * 0.85)
+                and 1 <= cv2.boundingRect(c)[2] <= 36
+                and int(pw * 0.42) <= cv2.boundingRect(c)[0] <= int(pw * 0.90)
             ]
-            raw_boxes.sort(key=lambda b: b[0])
-            boxes = self._split_touching_digit_boxes(th, raw_boxes)
+            cands.sort(key=lambda b: b[0])
+            if not cands:
+                continue
 
+            # 단어 공백(gap >= 4px) 기준으로 '스테이지' 한글 끝획과 숫자 덩어리를 깔끔히 분리
+            groups = [[cands[0]]]
+            for b in cands[1:]:
+                prev = groups[-1][-1]
+                gap = b[0] - (prev[0] + prev[2])
+                if gap >= 4:
+                    groups.append([b])
+                else:
+                    groups[-1].append(b)
+
+            digit_group = None
+            for g in reversed(groups):
+                g_valid = [b for b in g if b[2] >= 3]
+                g_x0 = g[0][0]
+                g_x1 = g[-1][0] + g[-1][2]
+                if g_x0 >= int(pw * 0.48) and g_x1 <= int(pw * 0.94) and len(g_valid) >= 1:
+                    if (g_x1 - g_x0) >= 14:
+                        digit_group = g_valid
+                        break
+
+            if not digit_group:
+                continue
+
+            boxes = self._split_touching_digit_boxes(th, digit_group)
             if len(boxes) < min_digits:
                 continue
 
@@ -568,8 +587,8 @@ class PopupDetector:
             for (x, y, w, h) in boxes:
                 crop = th[y:y+h, x:x+w]
                 best_d, best_s = self._match_single_stage_digit(crop)
-                # 하나라도 신뢰도 미달이면 일부 자릿수만 합쳐서 잘못된 숫자(예: 844 -> 84, 840 -> 80)를 만들지 않도록 즉시 기각
-                if best_d is None or best_s < 0.55:
+                # 하나라도 신뢰도 미달이면 일부 자릿수만 합쳐서 잘못된 숫자(예: 844 -> 84)를 만들지 않도록 즉시 기각
+                if best_d is None or best_s < 0.60:
                     all_valid = False
                     break
                 digits.append(str(best_d))
@@ -619,8 +638,8 @@ class PopupDetector:
         if not (m_arr_r or m_arr_l or m_sw or m_ent):
             return False, 0.0, target_coords
 
-        # 4. 숫자 템플릿 OCR로 현재 스테이지 직접 검증
-        min_d = len(str(target_stage)) if target_stage >= 100 else 1
+        # 4. 숫자 템플릿 OCR로 현재 스테이지 직접 검증 (3자리 993 <-> 4자리 1000+ 전환 모두 호환)
+        min_d = 3 if target_stage >= 100 else len(str(target_stage))
         cur_stage = self.detect_current_stage(frame, min_digits=min_d)
         if cur_stage is not None:
             if cur_stage == target_stage:
@@ -688,8 +707,8 @@ class PopupDetector:
             self.reset_stage_navigation()
             self.nav_last_target = target_stage
 
-        # 1. 현재 화면의 스테이지 OCR 판독
-        min_d = len(str(target_stage)) if target_stage >= 100 else 1
+        # 1. 현재 화면의 스테이지 OCR 판독 (3자리 993 <-> 4자리 1000+ 전환 모두 호환)
+        min_d = 3 if target_stage >= 100 else len(str(target_stage))
         cur_stage = self.detect_current_stage(frame, min_digits=min_d)
 
         # 810 / 811 전용 고정밀 템플릿 보조 확인
@@ -1074,248 +1093,6 @@ class PopupDetector:
                 return True, t_score, (default_cx, default_cy)
 
         return False, score, (default_cx, default_cy)
-
-    # ==========================================================
-    # 🏰 심연 던전 자동 타워 설치 (5종 타워 슬롯 인식 & 장애물 회피 외곽 배치)
-    # ==========================================================
-    def detect_available_towers(self, frame: np.ndarray, threshold: float = 0.78) -> list:
-        """
-        화면 중앙 하단 타워 목록 영역에서 보유 중인 타워(5종)를 인식하고,
-        타워 목록 앞쪽(좌측 -> 우측) 순서로 정렬하여 반환.
-        반환: [{"key": str, "name": str, "grid_w": int, "grid_h": int, "slot_coords": (cx, cy), "score": float}, ...]
-        """
-        if frame is None:
-            return []
-
-        found = []
-        # 하단 타워 목록 슬롯 영역 (오른쪽 끝에 반쯤 잘린 슬롯 오인식 방지를 위해 x: 0.18 ~ 0.74 범위 탐색)
-        slot_roi = (0.18, 0.84, 0.74, 0.99)
-
-        for spec in self.tower_specs:
-            tpl = spec["template"]
-            if tpl is None:
-                continue
-            matched, score, coords = self.match_template(frame, tpl, roi=slot_roi, threshold=threshold)
-            if matched:
-                found.append({
-                    "key": spec["key"],
-                    "name": spec["name"],
-                    "grid_w": spec["grid_w"],
-                    "grid_h": spec["grid_h"],
-                    "slot_coords": coords,
-                    "score": score,
-                })
-
-        # 타워 목록 앞쪽(좌측 x좌표 오름차순)부터 설치하도록 정렬
-        found.sort(key=lambda item: item["slot_coords"][0])
-        return found
-
-    def detect_map_obstacles(self, frame: np.ndarray, threshold: float = 0.56) -> list:
-        """
-        맵 내의 2x2 장애물(돌덩이, 나무상자 블록) 좌상단 좌표 리스트 반환.
-        반환: [(ox, oy), ...]
-        """
-        if frame is None:
-            return []
-
-        fh, fw = frame.shape[:2]
-        scale = fw / 967.0
-        obs_pts = []
-
-        for tpl in (self.template_obstacle_stone, self.template_obstacle_wood):
-            if tpl is None:
-                continue
-            th, tw = tpl.shape[:2]
-            if abs(scale - 1.0) > 0.05:
-                sw, sh = max(10, int(tw * scale)), max(10, int(th * scale))
-                cur_tpl = cv2.resize(tpl, (sw, sh), interpolation=cv2.INTER_AREA)
-            else:
-                cur_tpl = tpl
-
-            res = cv2.matchTemplate(frame, cur_tpl, cv2.TM_CCOEFF_NORMED)
-            ys, xs = np.where(res >= threshold)
-            min_dist = max(22, int(32 * scale))
-            for x, y in zip(xs, ys):
-                ix, iy = int(x), int(y)
-                # 상단/하단 UI 바깥의 실제 맵 영역만 필터링
-                if iy < int(0.05 * fh) or iy > int(0.84 * fh):
-                    continue
-                if not any(abs(ix - px) < min_dist and abs(iy - py) < min_dist for px, py in obs_pts):
-                    obs_pts.append((ix, iy))
-
-        obs_pts.sort(key=lambda p: (p[1], p[0]))
-        return obs_pts
-
-    def find_tower_placement(
-        self,
-        frame: np.ndarray,
-        grid_w: int,
-        grid_h: int,
-        excluded_spots: Optional[list] = None
-    ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int, int, int], list]]:
-        """
-        타워의 격자 크기(grid_w x grid_h)에 맞춰 장애물(2x2 돌덩이), 기존 설치된 타워,
-        상/하/좌/우 UI 영역을 모두 피하면서 맵의 가장자리(외곽)부터 빈 맨땅 위치를 탐색.
-        반환: ((drop_x, drop_y), (x1, y1, x2, y2), obs_rects) 또는 None
-        """
-        if frame is None:
-            return None
-
-        fh, fw = frame.shape[:2]
-        scale = fw / 967.0
-        cell = max(16, int(round(32.0 * scale)))
-        cap_offset = int(round(12.0 * scale))
-        block_size = 2 * cell
-
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        obs_pts = self.detect_map_obstacles(frame)
-
-        # 공중을 날아다니는 화염구/폭발 이펙트(밝은 주황·노란색 계열: R>160, G>75, R-B>80)만 마스킹하고
-        # 로켓타워의 순수 빨간색 콘(G<65)은 마스킹하지 않도록 분리
-        b_ch, g_ch, r_ch = cv2.split(frame)
-        missile_mask = ((r_ch > 160) & (g_ch > 75) & (r_ch.astype(np.int16) - b_ch.astype(np.int16) > 80)).astype(np.uint8)
-        k_size = max(7, int(round(9 * scale)) | 1)
-        missile_mask = cv2.dilate(missile_mask, np.ones((k_size, k_size), np.uint8), iterations=1)
-        # 화염구 이펙트가 아닌 실제 구조물(돌덩이, 나무상자, 이미 설치된 타워)의 굵은 검은색 외곽선 픽셀 맵
-        dark_struct = ((gray < 42) & (missile_mask == 0)).astype(np.uint8)
-
-        # 장애물 좌표를 기준으로 현재 프레임의 32px 격자 원점 (x0, y0) 동적 보정
-        if obs_pts:
-            x0 = int(np.median([x % cell for x, _ in obs_pts]))
-            y0 = int(np.median([(y + cap_offset) % cell for _, y in obs_pts]))
-        else:
-            x0 = int(round(2 * scale))
-            y0 = int(round(29 * scale))
-
-        obs_rects = [(ox, oy + cap_offset, ox + block_size, oy + cap_offset + block_size) for ox, oy in obs_pts]
-
-        # LDPlayer 창 캡처(994x967, 상단 타이틀바 포함)와 순수 ADB 캡처(960x960) 간 Y축 오프셋 자동 보정
-        top_offset = (fh - fw) if (fh > fw + 15) else 0
-
-        # 좌/우 외곽 통로(3x2, 3x3 타워 폭)까지 충분히 활용하면서 상단 벽면과 하단 타워바 취소 영역만 피하는 안전 경계
-        min_x = int(round(78 * scale))
-        max_x = int(round(890 * scale))
-        min_y = top_offset + int(round(118 * scale))
-        max_y = top_offset + int(round(730 * scale))
-
-        # UI 충돌 제외 영역
-        ui_tl_x, ui_tl_y = int(round(118 * scale)), top_offset + int(round(318 * scale))   # 좌상단 레벨/웨이브 패널
-        ui_tr_x, ui_tr_y = int(round(820 * scale)), top_offset + int(round(100 * scale))   # 우상단 배속/메뉴 버튼
-        timer_x1, timer_x2 = int(round(420 * scale)), int(round(545 * scale))              # 상단 중앙 타이머
-        timer_y = top_offset + int(round(135 * scale))
-        center_x1, center_x2 = int(round(400 * scale)), int(round(565 * scale))            # 중앙 캐릭터/화톳불 영역
-        center_y1, center_y2 = top_offset + int(round(356 * scale)), top_offset + int(round(531 * scale))
-
-        candidates = []
-        max_rows = (fh // cell) + 2
-        max_cols = (fw // cell) + 2
-
-        for r in range(0, max_rows):
-            y1 = y0 + r * cell
-            y2 = y1 + grid_h * cell
-            if y1 < min_y or y2 > max_y:
-                continue
-
-            for c in range(0, max_cols):
-                x1 = x0 + c * cell
-                x2 = x1 + grid_w * cell
-                if x1 < min_x or x2 > max_x:
-                    continue
-
-                # 1. UI 영역 침범 검사
-                if x1 < ui_tl_x and y1 < ui_tl_y:
-                    continue
-                if x2 > ui_tr_x and y1 < ui_tr_y:
-                    continue
-                if not (x2 <= timer_x1 or x1 >= timer_x2 or y1 >= timer_y):
-                    continue
-                if not (x2 <= center_x1 or x1 >= center_x2 or y2 <= center_y1 or y1 >= center_y2):
-                    continue
-
-                # 2. 2x2 돌덩이/나무상자 장애물 충돌 검사
-                tol = max(2, int(4 * scale))
-                if any(not (x2 <= ox1 + tol or x1 >= ox2 - tol or y2 <= oy1 + tol or y1 >= oy2 - tol)
-                       for ox1, oy1, ox2, oy2 in obs_rects):
-                    continue
-
-                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-
-                # 3. 이미 시도/설치한 위치(excluded_spots) 및 그 주변 격자 영역 영구 스킵
-                # (1칸=32px씩 옆으로만 옮기며 실패 위치를 반복 시도하지 않도록 타워 크기에 비례한 반경 스킵)
-                if excluded_spots:
-                    skip_radius = int(round((max(grid_w, grid_h) - 0.4) * cell))
-                    if any(abs(cx - ex) < skip_radius and abs(cy - ey) < skip_radius for ex, ey in excluded_spots):
-                        continue
-
-                # 4. 맨땅(Bare Ground) 픽셀 검증 (미사일/투사체 및 작은 바닥 자갈/경험치 구슬 무시):
-                # 인접 블록의 테두리가 걸리지 않도록 안쪽(margin=2px)만 검사하며,
-                # 실제 타워/장애물 외곽선(> 35px)은 걸러내고 미사일/작은 바닥 무늬(<= 35px)는 통과시킴
-                margin = max(2, int(round(2 * scale)))
-                py1 = max(0, y1 + margin)
-                py2 = min(fh, y2 - margin)
-                px1 = max(0, x1 + margin)
-                px2 = min(fw, x2 - margin)
-                patch = dark_struct[py1:py2, px1:px2]
-                if patch.size == 0:
-                    continue
-
-                if int(np.sum(patch)) > int(28 * scale * scale):
-                    continue
-
-                # 5. 가장자리(외곽 테두리) 우선순위 계산 (격자 링 단위 -> 상/좌/우/하 외곽부터 배치)
-                dist_top = max(0, y1 - min_y) // cell
-                dist_bottom = max(0, max_y - y2) // cell
-                dist_left = max(0, x1 - min_x) // cell
-                dist_right = max(0, max_x - x2) // cell
-                edge_ring = min(dist_top, dist_bottom, dist_left, dist_right)
-
-                candidates.append((edge_ring, y1, x1, (cx, cy), (x1, y1, x2, y2)))
-
-        if not candidates:
-            return None
-
-        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-        _, _, _, best_center, best_rect = candidates[0]
-        return best_center, best_rect, obs_rects
-
-    def plan_next_tower_placement(
-        self,
-        frame: np.ndarray,
-        excluded_spots: Optional[list] = None
-    ) -> Optional[Dict[str, Any]]:
-        """
-        하단 타워 목록의 앞쪽(좌측) 타워부터 순서대로 확인하여,
-        배치 가능한 외곽 맨땅 좌표가 있으면 드래그 시작점과 드롭 목표점을 반환.
-        """
-        available = self.detect_available_towers(frame)
-        if not available:
-            return None
-
-        for tower in available:
-            res = self.find_tower_placement(
-                frame,
-                grid_w=tower["grid_w"],
-                grid_h=tower["grid_h"],
-                excluded_spots=excluded_spots,
-            )
-            if res is not None:
-                drop_coords, drop_rect, obs_rects = res
-                fh, fw = frame.shape[:2]
-                scale = fw / 967.0
-                # 인게임 드래그 시 타워 프리뷰가 손가락 위치보다 약 64px(2칸) 위쪽에 떠서 이동하므로,
-                # 실제 타워를 drop_coords에 안착시키려면 손가락은 (drop_x, drop_y + 64) 지점까지 드래그해야 함!
-                finger_offset_y = int(round(64.0 * scale))
-                drag_end_coords = (drop_coords[0], drop_coords[1] + finger_offset_y)
-                return {
-                    "tower": tower,
-                    "start_coords": tower["slot_coords"],
-                    "drop_coords": drop_coords,
-                    "drag_end_coords": drag_end_coords,
-                    "drop_rect": drop_rect,
-                    "obstacles": obs_rects,
-                    "all_available": available,
-                }
-        return None
 
     def analyze_screen_state(self, frame: np.ndarray, mode: str = "full_auto", target_stage: int = 810) -> Tuple[str, float, Optional[Tuple[int, int]]]:
         """
