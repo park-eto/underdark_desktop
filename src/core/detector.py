@@ -192,9 +192,9 @@ class PopupDetector:
         if tgray is None:
             tgray = cv2.cvtColor(self.template, cv2.COLOR_BGR2GRAY)
 
-        # 후보 스케일: 1.0 (원본), 세로/가로 비율 기반 스케일
+        # 후보 스케일: 1.0 (원본), 세로/가로 비율 기반 스케일 (2400x2400 등 고해상도 2.5x~4.5x까지 지원)
         scale_candidates = [1.0, fh / 960.0, fw / 540.0, fw / 960.0]
-        scales = sorted(list(set([round(s, 3) for s in scale_candidates if 0.4 <= s <= 1.8])))
+        scales = sorted(list(set([round(s, 3) for s in scale_candidates if 0.4 <= s <= 4.5])))
 
         best_val = -1.0
         best_loc = None
