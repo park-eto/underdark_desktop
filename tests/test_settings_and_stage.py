@@ -29,8 +29,9 @@ class TestSettingsAndStage(unittest.TestCase):
         """심연 매크로(full_auto)가 첫 번째 인덱스(0번)에 정렬되어 있는지 확인"""
         win = MainWindow()
         self.assertEqual(win.mode_combo.itemData(0), MacroWorker.MODE_FULL_AUTO)
-        self.assertEqual(win.mode_combo.itemData(1), MacroWorker.MODE_STAGE_FARMING)
-        self.assertEqual(win.mode_combo.itemData(2), MacroWorker.MODE_PIN_ONLY)
+        self.assertEqual(win.mode_combo.itemData(1), MacroWorker.MODE_MEDUSA)
+        self.assertEqual(win.mode_combo.itemData(2), MacroWorker.MODE_STAGE_FARMING)
+        self.assertEqual(win.mode_combo.itemData(3), MacroWorker.MODE_PIN_ONLY)
         win.close()
 
     def test_target_stage_spin_default_and_range(self):
@@ -219,6 +220,35 @@ class TestSettingsAndStage(unittest.TestCase):
             self.assertEqual(self.detector.detect_current_stage(img_891), 891)
             img_891_pure = cv2.resize(img_891[35:, :img_891.shape[1]-38], (2400, 2400), interpolation=cv2.INTER_CUBIC)
             self.assertEqual(self.detector.detect_current_stage(img_891_pure), 891)
+
+    def test_medusa_mode_and_detection(self):
+        """메두사의 눈 동작 모드 등록 및 960x960 / 2400x2400 던전 카드 감지 검증"""
+        import cv2
+        win = MainWindow()
+        idx = win.mode_combo.findData(MacroWorker.MODE_MEDUSA)
+        self.assertGreaterEqual(idx, 0, "메두사의 눈 모드가 mode_combo에 등록되어 있어야 함")
+        win.close()
+
+        # 1) 랭킹 던전 선택 화면(메두사의 눈 포함) 960x960 및 2400x2400 감지
+        dungeon_path = os.path.join("assets", "images", "던전선택화면_960_960.png")
+        if os.path.exists(dungeon_path):
+            img_960 = cv2.imdecode(np.fromfile(dungeon_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            m960, s960, c960 = self.detector.detect_medusa_dungeon(img_960)
+            self.assertTrue(m960, f"960x960 메두사 감지 실패 (score={s960})")
+            self.assertGreaterEqual(s960, 0.75)
+
+            img_2400 = cv2.resize(img_960, (2400, 2400), interpolation=cv2.INTER_CUBIC)
+            m2400, s2400, c2400 = self.detector.detect_medusa_dungeon(img_2400)
+            self.assertTrue(m2400, f"2400x2400 메두사 감지 실패 (score={s2400})")
+            self.assertGreaterEqual(s2400, 0.75)
+
+        # 2) 캠프 화면 및 심연의 모래 구멍 카드에서는 오탐되지 않아야 함
+        for neg_fn in ("캠프화면_960_960.png", "심연의모래구멍.png"):
+            neg_path = os.path.join("assets", "images", neg_fn)
+            if os.path.exists(neg_path):
+                neg_img = cv2.imdecode(np.fromfile(neg_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+                m_neg, s_neg, _ = self.detector.detect_medusa_dungeon(neg_img)
+                self.assertFalse(m_neg, f"{neg_fn}에서 메두사 오탐 발생 (score={s_neg})")
 
 if __name__ == "__main__":
     unittest.main()

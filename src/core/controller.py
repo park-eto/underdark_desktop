@@ -22,8 +22,9 @@ class MacroWorker(QThread):
     status_signal = pyqtSignal(str)
 
     MODE_FULL_AUTO = "full_auto"          # 던전 자동 반복 + 핀코드 자동 해제 (심연의 모래 구멍)
+    MODE_MEDUSA = "medusa"                # 던전 자동 반복 + 핀코드 자동 해제 (랭킹 > 메두사의 눈)
     MODE_PIN_ONLY = "pin_only"            # 단독 핀코드 자동 해제만
-    MODE_STAGE_FARMING = "stage_farming"  # 신규: 일반 810 스테이지 노가다 (Final Wave 포기하기 반복)
+    MODE_STAGE_FARMING = "stage_farming"  # 일반 스테이지 노가다 (Final Wave 포기하기 반복)
 
     def __init__(self, adb_client: AdbClient, detector: PopupDetector, ocr: OcrEngine):
         super().__init__()
@@ -342,9 +343,11 @@ class MacroWorker(QThread):
     def run(self):
         self.running = True
         if self.mode == self.MODE_STAGE_FARMING:
-            mode_text = "일반 810 스테이지 노가다 파밍 (Final Wave 포기)"
+            mode_text = f"일반 {self.target_stage} 스테이지 노가다 파밍 (Final Wave 포기)"
+        elif self.mode == self.MODE_MEDUSA:
+            mode_text = "메두사의 눈 던전 자동 반복"
         elif self.mode == self.MODE_FULL_AUTO:
-            mode_text = "통합 던전 자동 반복"
+            mode_text = "심연의 모래 구멍 던전 자동 반복"
         else:
             mode_text = "단독 핀코드 자동 해제"
 
@@ -752,7 +755,8 @@ class MacroWorker(QThread):
                     self.log_signal.emit(f"[보상] 획득 보상 화면 감지! [확인] 버튼 터치 ({cx}, {cy})")
                     self.adb.tap(cx, cy)
 
-                    self._record_dungeon_completion(mode_tag="심연")
+                    ranking_tag = "메두사" if self.mode == self.MODE_MEDUSA else "심연"
+                    self._record_dungeon_completion(mode_tag=ranking_tag)
                     self.game_start_time = None
                     self.initial_cmd_executed = False
                     self.dungeon_scroll_count = 0
@@ -779,7 +783,8 @@ class MacroWorker(QThread):
                     self.dungeon_scroll_count = 0
 
                     # 패배 종료 시점 즉시 1회 완료 카운트 기록
-                    self._record_dungeon_completion(mode_tag="심연")
+                    ranking_tag = "메두사" if self.mode == self.MODE_MEDUSA else "심연"
+                    self._record_dungeon_completion(mode_tag=ranking_tag)
                     self.game_start_time = None
 
                     # 목표 횟수 달성 여부 체크
@@ -793,17 +798,22 @@ class MacroWorker(QThread):
                     continue
 
                 # ==========================================================
-                # [상태 3] 던전 선택 팝업 (DUNGEON_POPUP) -> 랭킹 탭 & 심연 입장
+                # [상태 3] 던전 선택 팝업 (DUNGEON_POPUP) -> 랭킹 탭 & 목표 던전(심연/메두사) 입장
                 # ==========================================================
                 elif state == "DUNGEON_POPUP":
-                    # 먼저 화면에 '심연의 모래 구멍' 카드/타이틀이 실제로 보이는지 검사
-                    is_abyss, a_score, abyss_coords = self.detector.detect_abyss_dungeon(frame)
-                    
-                    if is_abyss and a_score >= 0.75:
-                        # 심연의 모래 구멍이 확실하게 감지됨 -> [입장] 터치!
-                        ax, ay = abyss_coords
-                        self.status_signal.emit("심연의 모래 구멍 [입장] 클릭")
-                        self.log_signal.emit(f"[던전] '심연의 모래 구멍' 발견(신뢰도 {a_score*100:.1f}%) -> [입장] 터치 ({ax}, {ay})")
+                    is_medusa_mode = (self.mode == self.MODE_MEDUSA)
+                    dungeon_name = "메두사의 눈" if is_medusa_mode else "심연의 모래 구멍"
+
+                    if is_medusa_mode:
+                        is_dungeon_found, d_score, dungeon_coords = self.detector.detect_medusa_dungeon(frame)
+                    else:
+                        is_dungeon_found, d_score, dungeon_coords = self.detector.detect_abyss_dungeon(frame)
+
+                    if is_dungeon_found and d_score >= 0.75:
+                        # 목표 던전이 확실하게 감지됨 -> [입장] 터치!
+                        ax, ay = dungeon_coords
+                        self.status_signal.emit(f"{dungeon_name} [입장] 클릭")
+                        self.log_signal.emit(f"[던전] '{dungeon_name}' 발견(신뢰도 {d_score*100:.1f}%) -> [입장] 터치 ({ax}, {ay})")
                         self.adb.tap(ax, ay)
                         self.game_start_time = time.time()
                         self.initial_cmd_executed = False
@@ -811,7 +821,7 @@ class MacroWorker(QThread):
                         self.dungeon_scroll_count = 0
                         time.sleep(2.5)  # 로딩 진입 대기
                     else:
-                        # 아직 심연의 모래 구멍이 보이지 않음 -> 랭킹 탭 확인 후 아래로 스크롤
+                        # 아직 목표 던전이 보이지 않음 -> 랭킹 탭 확인 후 아래로 스크롤
                         self.dungeon_scroll_count += 1
 
                         # 첫 스크롤 시작 시 또는 6회 이상 못 찾았을 때 [랭킹] 탭을 눌러 목록 상단으로 리셋
@@ -823,10 +833,13 @@ class MacroWorker(QThread):
                             time.sleep(0.5)
                             if self.dungeon_scroll_count > 6:
                                 self.dungeon_scroll_count = 1
+                            # 메두사의 눈은 랭킹 탭 최상단에 위치하므로 탭 클릭 직후 바로 재검사
+                            if is_medusa_mode:
+                                continue
 
                         # 스크롤: 화면 중앙에서 아래에서 위로 스와이프하여 목록 내리기
-                        self.status_signal.emit(f"심연의 모래 구멍 탐색 스크롤 ({self.dungeon_scroll_count}회)")
-                        self.log_signal.emit(f"[던전] 심연의 모래 구멍 탐색 중... 목록 스크롤 ({self.dungeon_scroll_count}회)")
+                        self.status_signal.emit(f"{dungeon_name} 탐색 스크롤 ({self.dungeon_scroll_count}회)")
+                        self.log_signal.emit(f"[던전] {dungeon_name} 탐색 중... 목록 스크롤 ({self.dungeon_scroll_count}회)")
                         center_x = fw // 2
                         self.adb.swipe(center_x, int(fh * 0.72), center_x, int(fh * 0.32), 350)
                         time.sleep(0.8)

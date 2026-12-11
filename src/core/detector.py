@@ -25,6 +25,8 @@ class PopupDetector:
         self.template_abyss_card = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_abyss_card.png")))
         self.template_abyss_title = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_abyss_title.png")))
         self.template_abyss_enter = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_abyss_enter.png")))
+        self.template_medusa_banner = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_medusa_banner.png")))
+        self.template_medusa_title = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_medusa_title.png")))
         self.template_gameover_defeat = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_gameover_defeat.png")))
         self.template_gameover_ad = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_gameover_ad.png")))
         self.template_reward_title = self._load_template(get_resource_path(os.path.join("assets", "templates", "template_reward_title.png")))
@@ -368,6 +370,40 @@ class PopupDetector:
 
         # 심연의 모래 구멍이 화면에 없음 (다른 던전 오클릭 방지)
         return False, max(t_score, c_score if self.template_abyss_card is not None else 0.0), (default_cx, default_cy)
+
+    def detect_medusa_dungeon(self, frame: np.ndarray, threshold: float = 0.75) -> Tuple[bool, float, Tuple[int, int]]:
+        """
+        던전 팝업(랭킹 탭) 내 '메두사의 눈' 및 [입장] 버튼 감지.
+        점수/금지목록 등 가변 영역을 제외한 정적 타이틀/배너로 매칭하여
+        960x960 및 2400x2400 등 모든 해상도에서 정확히 '메두사의 눈' [입장] 좌표를 반환.
+        """
+        fh, fw = frame.shape[:2]
+        scale = fh / 960.0
+        default_cx = fw // 2
+        default_cy = int(0.425 * fh)
+
+        # 1. '메두사의 눈' 타이틀 매칭
+        matched_title, t_score, (tcx, tcy) = self.match_template(
+            frame, self.template_medusa_title, roi=(0.15, 0.15, 0.85, 0.85), threshold=threshold
+        )
+        if matched_title:
+            enter_x = tcx
+            enter_y = tcy + int(134 * scale)
+            # 입장 버튼이 스크롤 영역 하단에 잘리지 않고 실제 클릭 가능한 위치일 때만 True
+            if enter_y <= int(0.84 * fh):
+                return True, t_score, (enter_x, enter_y)
+
+        # 2. '메두사의 눈' 상단 배너(타이틀 + 메두사 일러스트) 보조 매칭
+        matched_banner, b_score, (bcx, bcy) = self.match_template(
+            frame, self.template_medusa_banner, roi=(0.15, 0.15, 0.85, 0.85), threshold=max(0.72, threshold - 0.03)
+        )
+        if matched_banner:
+            enter_x = bcx - int(27 * scale)
+            enter_y = bcy + int(141 * scale)
+            if enter_y <= int(0.84 * fh):
+                return True, b_score, (enter_x, enter_y)
+
+        return False, max(t_score, b_score), (default_cx, default_cy)
 
     def detect_gameover(self, frame: np.ndarray, threshold: float = 0.80) -> Tuple[bool, float, Tuple[int, int]]:
         """게임 오버(패배) 화면 감지 및 [광고 x2] 버튼 중심 좌표 반환"""

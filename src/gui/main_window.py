@@ -205,6 +205,7 @@ class MainWindow(QMainWindow):
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("🔥 [심연의 모래 구멍] 던전 자동 반복 파밍", MacroWorker.MODE_FULL_AUTO)
+        self.mode_combo.addItem("🐍 [메두사의 눈] 랭킹 던전 자동 반복 파밍", MacroWorker.MODE_MEDUSA)
         self.mode_combo.addItem("⭐ [일반 스테이지] 노가다 파밍 (Final Wave 포기하기 반복)", MacroWorker.MODE_STAGE_FARMING)
         self.mode_combo.addItem("🛡️ 단독 매크로 방지 핀코드 해제만 (기존 모드)", MacroWorker.MODE_PIN_ONLY)
         mode_layout.addWidget(self.mode_combo, 1)
